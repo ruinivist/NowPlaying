@@ -13,13 +13,17 @@ QtObject {
     id: root
 
     readonly property int containerRole: Qt.UserRole + 1
+    readonly property int isMultiplexerRole: Qt.UserRole + 27
     property string sourceName: "any"
     property string sourcePriority: ""
     property bool sourceWhitelist: false
     property var mpris2Model
-    property int modelRevision: 0
     readonly property var normalizedSourcePriority: parseSourcePriority(sourcePriority)
-    readonly property var resolvedPlayer: resolvePlayer()
+    // Never read players while the model is changing: the player being removed may already be
+    // destroyed. Refresh once the change is finished.
+    // Mpris2Model.currentPlayer and its multiplexer row can keep pointing at a destroyed player,
+    // so only real player rows are used.
+    property var resolvedPlayer: null
     readonly property bool ready: {
         if (!resolvedPlayer)
             return false;
@@ -74,7 +78,11 @@ QtObject {
         if (!mpris2Model || row < 0 || row >= mpris2Model.rowCount())
             return null;
 
-        return mpris2Model.data(mpris2Model.index(row, 0), containerRole);
+        const index = mpris2Model.index(row, 0);
+        if (mpris2Model.data(index, isMultiplexerRole))
+            return null;
+
+        return mpris2Model.data(index, containerRole);
     }
 
     function findPlayerByEntry(targetEntry) {
@@ -91,8 +99,30 @@ QtObject {
         return null;
     }
 
+    function refreshPlayer() {
+        resolvedPlayer = resolvePlayer();
+    }
+
+    // Playing player first, then the one already shown, then the first available.
+    function activePlayer() {
+        const previous = resolvedPlayer;
+        let fallback = null;
+        for (let row = 0, count = mpris2Model.rowCount(); row < count; ++row) {
+            const player = playerAt(row);
+            if (!player)
+                continue;
+
+            if (player.playbackStatus === Mpris.PlaybackStatus.Playing)
+                return player;
+
+            if (!fallback || player === previous)
+                fallback = player;
+
+        }
+        return fallback;
+    }
+
     function resolvePlayer() {
-        modelRevision;
         if (!mpris2Model)
             return null;
 
@@ -105,7 +135,7 @@ QtObject {
         if (sourceWhitelist && normalizedSourcePriority.length > 0)
             return null;
 
-        return mpris2Model.currentPlayer || null;
+        return activePlayer();
     }
 
     function togglePlayPause() {
@@ -178,12 +208,15 @@ QtObject {
         return hours > 0 ? hours + ":" + paddedMinutes + ":" + paddedSeconds : minutes + ":" + paddedSeconds;
     }
 
+    onNormalizedSourcePriorityChanged: Qt.callLater(refreshPlayer)
+    onSourceWhitelistChanged: Qt.callLater(refreshPlayer)
+    Component.onCompleted: Qt.callLater(refreshPlayer)
+
     mpris2Model: Mpris.Mpris2Model {
-        onRowsInserted: root.modelRevision += 1
-        onRowsRemoved: root.modelRevision += 1
-        onModelReset: root.modelRevision += 1
-        onDataChanged: root.modelRevision += 1
-        onCurrentPlayerChanged: root.modelRevision += 1
+        onRowsInserted: Qt.callLater(root.refreshPlayer)
+        onRowsRemoved: Qt.callLater(root.refreshPlayer)
+        onModelReset: Qt.callLater(root.refreshPlayer)
+        onDataChanged: Qt.callLater(root.refreshPlayer)
     }
 
 }
